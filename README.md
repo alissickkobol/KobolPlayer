@@ -10,9 +10,9 @@
 Have fun :3 
 
 </div>
-Originally, I just wanted a video player for my own personal videos—something I could open in my browser that actually ran well.
+Originally, I just wanted a video player for my own personal videos—something I could open in my browser that i could just mess around with privately.
 
-VLC was my go-to until I started wanting more customization and a more personalized UI. Windows Media Player felt stale and boring, while speeding up videos in VLC could be pretty resource-intensive.
+VLC was my go-to until I started wanting more customization and a more personalized UI. Windows Media Player felt stale and boring.
 
 Eventually, I started messing around with code I found online, attempting to write some of my own with AI assistance to make sure nothing exploded.
 
