@@ -339,7 +339,7 @@ label.field input[type=range]{display:block}
     <div class="row" style="margin-bottom:8px"><button id="openBtn" title="Add media (Ctrl+O)">＋ Add media</button><button id="importPlaylist" title="Import an M3U8 playlist">Import playlist</button><button id="exportPlaylist" title="Export the current queue as M3U8">Export playlist</button><button id="clearQueue" class="danger" title="Remove every item from the queue">Clear playlist</button></div>
     <div class="queueToolbar">
      <select id="queueSort" aria-label="Sort queue by" title="Sort queue by"><option value="custom">Custom Order</option><option value="title">Title</option><option value="length">Length</option><option value="size">Size</option></select>
-     <select id="queueSortDirection" aria-label="Sort direction" title="Sort direction"><option value="asc">ASC</option><option value="desc">DESC</option></select>
+     <select id="queueSortDirection" aria-label="Sort direction" title="Sort direction"><option value="asc">ASC</option><option value="desc" selected>DESC</option></select>
     </div>
     <div id="playlist"></div>
     <p class="hint" id="queueSortHint">Drag rows to establish your custom order.</p>
@@ -399,7 +399,7 @@ label.field input[type=range]{display:block}
      <label class="checkLine"><input id="preservePitch" type="checkbox" checked> Preserve pitch during speed changes</label>
     </div>
     <div class="audioControl">
-     <label class="field">Volume <output id="volumeOut">80%</output><input id="volume" type="range" min="0" max="2" step="0.01" value="0.8"></label>
+     <label class="field">Volume <output id="volumeOut">100%</output><input id="volume" type="range" min="0" max="2" step="0.01" value="1"></label>
      <div class="row"><button id="muteBtn">Mute</button><label class="checkLine" style="margin:0"><input id="loopOne" type="checkbox"> Loop current item</label></div>
      <label class="field">Seek step <output id="seekStepOut">10 sec</output><input id="seekStep" type="range" min="1" max="60" step="1" value="10"></label>
      <label class="field">Fullscreen idle timeout <output id="immersiveTimeoutOut">2.6 sec</output><input id="immersiveTimeout" type="range" min="1" max="10" step=".1" value="2.6"></label>
@@ -412,7 +412,7 @@ label.field input[type=range]{display:block}
   <div class="barControls">
    <button id="prevBtn" title="Previous (P)">|◀</button><button id="backBtn" title="Back by seek step">−10</button><button id="frameBackBtn" title="Previous frame (,)">‹f</button><button id="playBtn" title="Play/pause (Space)">▶</button><button id="frameForwardBtn" title="Next frame (.)">f›</button><button id="forwardBtn" title="Forward by seek step">+10</button><button id="nextBtn" title="Next (N)">▶|</button>
    <button id="shuffleBtn" title="Shuffle off">⤨ Shuffle</button><button id="repeatBtn" title="Repeat off">Repeat: off</button><span id="time">0:00 / 0:00</span><span class="barSpacer"></span>
-   <button id="muteMini" title="Mute (M)">Vol</button><input id="volMini" type="range" min="0" max="2" step="0.01" value="0.8" aria-label="Volume"><label class="taskCheck" title="Preserve pitch during speed changes"><input id="preservePitchMini" type="checkbox" checked> Preserve pitch</label><label class="hint">Speed</label><input id="speedMini" type="range" min="0.1" max="2" step="0.01" value="1" aria-label="Playback speed"><output id="speedMiniOut" class="hint">1.00×</output>
+   <button id="muteMini" title="Mute (M)">Vol</button><input id="volMini" type="range" min="0" max="2" step="0.01" value="1" aria-label="Volume"><label class="taskCheck" title="Preserve pitch during speed changes"><input id="preservePitchMini" type="checkbox" checked> Preserve pitch</label><label class="hint">Speed</label><input id="speedMini" type="range" min="0.1" max="2" step="0.01" value="1" aria-label="Playback speed"><output id="speedMiniOut" class="hint">1.00×</output>
    <select id="fitMini" title="Video fit"><option value="contain">Fit</option><option value="cover">Fill</option><option value="fill" selected>Stretch</option></select><button id="openMini">Open</button><button id="immersiveBtn" title="Exit video fullscreen (F)">Exit fullscreen</button>
   </div>
  </footer>
@@ -730,134 +730,8 @@ const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'
 const fmt=t=>{if(!Number.isFinite(t))return'0:00';t=Math.max(0,t|0);const h=Math.floor(t/3600),m=Math.floor(t%3600/60),s=t%60;return(h?h+':'+String(m).padStart(2,'0'):String(m))+':'+String(s).padStart(2,'0')};
 const supportedFile=f=>f.type.startsWith('audio/')||f.type.startsWith('video/')||/\.(mp3|wav|flac|ogg|oga|opus|m4a|aac|aiff|aif|wma|mp4|m4v|mov|mkv|avi|webm|ogv)$/i.test(f.name);
 const isVideoTrack=t=>t.kind==='video';
-const PREF_KEY='kobolplayer.preferences.v1';
-/* Persistent settings and migration from earlier storage names */
+/* Legacy playlist tag support only; session configuration is never persisted. */
 const legacyStorageNamespace=String.fromCharCode(103,111,111,110,112,108,97,121,101,114);
-const legacyPreferencesKey=legacyStorageNamespace+'.preferences.v1';
-const legacyPlaylistKey=legacyStorageNamespace+'.session.v1';
-const settingsMigrationKey='kobolplayer.migration.settings.v1';
-const mediaCacheMigrationKey='kobolplayer.migration.media-cache.v1';
-let settingsDbPromise=null;
-function readStoreRecords(db,storeName){
- return new Promise((resolve,reject)=>{
-  const tx=db.transaction(storeName,'readonly'),request=tx.objectStore(storeName).getAll();
-  request.onsuccess=()=>resolve(request.result||[]);
-  request.onerror=()=>reject(request.error||tx.error||Error('Could not read stored records.'));
-  tx.onabort=()=>reject(tx.error||Error('Storage read was aborted.'));
- });
-}
-function readStoreRecord(db,storeName,key){
- return new Promise((resolve,reject)=>{
-  const tx=db.transaction(storeName,'readonly'),request=tx.objectStore(storeName).get(key);
-  request.onsuccess=()=>resolve(request.result||null);
-  request.onerror=()=>reject(request.error||tx.error||Error('Could not read stored data.'));
-  tx.onabort=()=>reject(tx.error||Error('Storage read was aborted.'));
- });
-}
-function writeStoreRecords(db,storeName,records){
- return new Promise((resolve,reject)=>{
-  const tx=db.transaction(storeName,'readwrite'),store=tx.objectStore(storeName);
-  for(const record of records)store.put(record);
-  tx.oncomplete=resolve;
-  tx.onerror=()=>reject(tx.error||Error('Could not write stored data.'));
-  tx.onabort=()=>reject(tx.error||Error('Storage write was aborted.'));
- });
-}
-function migrationFingerprint(value){
- if(value instanceof Blob)return`blob:${value.size}:${value.type}`;
- if(value instanceof Date)return`date:${value.toISOString()}`;
- if(value instanceof ArrayBuffer)return`buffer:${Array.from(new Uint8Array(value)).join(',')}`;
- if(ArrayBuffer.isView(value))return`${value.constructor.name}:${Array.from(new Uint8Array(value.buffer,value.byteOffset,value.byteLength)).join(',')}`;
- if(Array.isArray(value))return`array:[${value.map(migrationFingerprint).join('|')}]`;
- if(value&&typeof value==='object')return`object:{${Object.keys(value).sort().map(key=>`${JSON.stringify(key)}:${migrationFingerprint(value[key])}`).join('|')}}`;
- return JSON.stringify(value);
-}
-function legacyDatabaseName(kind){return legacyStorageNamespace+'-'+kind}
-async function legacyDatabaseExists(name){
- if(typeof indexedDB.databases!=='function')return null;
- try{return(await indexedDB.databases()).some(database=>database.name===name)}catch(e){return null}
-}
-function deleteLegacyDatabase(name){
- return new Promise(resolve=>{
-  const request=indexedDB.deleteDatabase(name);
-  request.onsuccess=()=>resolve(true);
-  request.onerror=()=>{console.warn('Migrated storage could not be removed:',request.error);resolve(false)};
-  request.onblocked=()=>{console.warn('Migrated storage cleanup is blocked; copied data remains available.');resolve(false)};
- });
-}
-async function openLegacyDatabase(name){
- if(await legacyDatabaseExists(name)===false)return null;
- return new Promise((resolve,reject)=>{
-  let created=false;
-  const request=indexedDB.open(name);
-  request.onupgradeneeded=event=>{created=event.oldVersion===0};
-  request.onsuccess=async()=>{const db=request.result;if(!created){resolve(db);return}db.close();await deleteLegacyDatabase(name);resolve(null)};
-  request.onerror=()=>reject(request.error||Error('Could not open prior storage.'));
-  request.onblocked=()=>reject(Error('Prior storage is blocked by another tab.'));
- });
-}
-async function migrateLegacyDatabaseStore(sourceName,targetDb,targetStore,markerDb,markerStore,markerKey,transform=record=>record){
- let sourceDb=null;
- try{
-  if((await readStoreRecord(markerDb,markerStore,markerKey))?.value){await deleteLegacyDatabase(sourceName);return}
-  sourceDb=await openLegacyDatabase(sourceName);if(!sourceDb)return;
-  const sourceRecords=sourceDb.objectStoreNames.contains(targetStore)?await readStoreRecords(sourceDb,targetStore):[];
-  const targetRecords=await readStoreRecords(targetDb,targetStore),existingKeys=new Set(targetRecords.map(record=>record.key)),migrated=[];
-  for(const record of sourceRecords){const next=transform(record);if(next&&!existingKeys.has(next.key)){migrated.push(next);existingKeys.add(next.key)}}
-  if(migrated.length)await writeStoreRecords(targetDb,targetStore,migrated);
-  const verified=new Map((await readStoreRecords(targetDb,targetStore)).map(record=>[record.key,record]));
-  for(const record of migrated){const copied=verified.get(record.key);if(!copied||migrationFingerprint(copied)!==migrationFingerprint(record))throw Error('Storage migration verification failed.')}
-  await writeStoreRecords(markerDb,markerStore,[{key:markerKey,value:true}]);
-  sourceDb.close();sourceDb=null;
-  await deleteLegacyDatabase(sourceName);
- }catch(error){
-  sourceDb?.close();
-  console.warn('Prior storage migration did not complete; original data was retained:',error);
- }
-}
-function migrateLegacySettingsRecord(record){
- if(record.key===legacyPlaylistKey)return null;
- if(typeof record.key==='string'&&record.key.startsWith(legacyStorageNamespace+'.')){
-  const suffix=record.key.slice(legacyStorageNamespace.length+1);
-  return{...record,key:'kobolplayer.'+suffix};
- }
- return record;
-}
-function openSettingsDb(){
- if(!window.indexedDB)return Promise.resolve(null);
- if(settingsDbPromise)return settingsDbPromise;
- settingsDbPromise=new Promise((resolve,reject)=>{
-  const request=indexedDB.open('kobolplayer-settings',1);
-  request.onupgradeneeded=()=>{const db=request.result;if(!db.objectStoreNames.contains('settings'))db.createObjectStore('settings',{keyPath:'key'})};
-  request.onsuccess=()=>resolve(request.result);
-  request.onerror=()=>reject(request.error||Error('Settings storage is unavailable.'));
-  request.onblocked=()=>reject(Error('Settings storage is blocked by another tab.'));
- }).then(async db=>{await migrateLegacyDatabaseStore(legacyDatabaseName('settings'),db,'settings',db,'settings',settingsMigrationKey,migrateLegacySettingsRecord);return db}).catch(error=>{settingsDbPromise=null;console.warn('Settings storage unavailable:',error);return null});
- return settingsDbPromise;
-}
-async function readSetting(key){
- try{
-  const db=await openSettingsDb();if(!db)return null;
-  return await new Promise(resolve=>{
-   const request=db.transaction('settings','readonly').objectStore('settings').get(key);
-   request.onsuccess=()=>resolve(request.result?.value??null);
-   request.onerror=()=>resolve(null);
-  });
- }catch(e){console.warn('Settings read failed:',e);return null}
-}
-async function writeSetting(key,value){
- try{
-  const db=await openSettingsDb();if(!db)return false;
-  return await new Promise(resolve=>{
-   const tx=db.transaction('settings','readwrite');tx.objectStore('settings').put({key,value});
-   tx.oncomplete=()=>resolve(true);tx.onerror=()=>resolve(false);tx.onabort=()=>resolve(false);
-  });
- }catch(e){console.warn('Settings write failed:',e);return false}
-}
-const storage={
- get:readSetting,
- set:writeSetting
-};
 const engineDiagnostics={
  mediaInitMs:0,metadataExtractionMs:0,thumbnailGenerationMs:0,queueBuildMs:0,queueRenderMs:0,
  playbackErrors:0,decodeRecoveryCount:0,framePacingMs:0,longFrameCount:0,frameCount:0,
@@ -914,11 +788,7 @@ function openMediaCache(){
   request.onsuccess=()=>resolve(request.result);
   request.onerror=()=>reject(request.error||Error('Media cache is unavailable.'));
   request.onblocked=()=>reject(Error('Media cache is blocked by another tab.'));
- }).then(async db=>{
-  const settingsDb=await openSettingsDb();
-  if(settingsDb)await migrateLegacyDatabaseStore(legacyDatabaseName('media-cache'),db,'cache',settingsDb,'settings',mediaCacheMigrationKey);
-  return db;
- }).catch(error=>{mediaCacheDbPromise=null;console.warn('Media cache unavailable:',error);return null});
+ }).then(db=>db).catch(error=>{mediaCacheDbPromise=null;console.warn('Media cache unavailable:',error);return null});
  return mediaCacheDbPromise;
 }
 function cacheMemoryKey(type,key){return type+':'+key}
@@ -1200,7 +1070,7 @@ class MediaQueue {
 }
 const queue=new MediaQueue();
 let currentObjectUrls=new Set(),draggingQueueId=null,frameDuration=1/30,lastFrameMediaTime=0;
-let preferencesReady=false,mediaImportInProgress=false,preferenceSaveTimer=0,mediaInitStart=0;
+let mediaImportInProgress=false,mediaInitStart=0;
 let mediaSwitchAnimation=null,diagnosticsTransitionTimer=0,diagnosticsFrame=0;
 const motionPreference=window.matchMedia('(prefers-reduced-motion: reduce)');
 let playbackRecoveryAttempted=false,playbackRecoveryTimer=0,audioIdleTimer=0;
@@ -1306,43 +1176,6 @@ function renderCurrent(){const t=queue.current;if(!t){resetTrackInfo();return}co
  if('mediaSession'in navigator&&'MediaMetadata'in window){try{navigator.mediaSession.metadata=new MediaMetadata({title,artist:m.artist||'Unknown artist',album:m.album||'Local library',artwork:t.artUrl?[{src:t.artUrl,sizes:'512x512',type:m.picture?.mime||'image/jpeg'}]:[]})}catch(e){}}
 }
 function resetTrackInfo(){$('trackTitle').textContent='Nothing loaded';$('trackSub').textContent='Add media to begin';$('trackMeta').textContent='Local playback · No media loaded';$('audioArtwork').hidden=true;$('audioArtwork').removeAttribute('src');$('audioGlyph').hidden=false;$('audioStage').style.display='none';$('view').hidden=false;$('currentTime').textContent='0:00';$('duration').textContent='0:00';$('time').textContent='0:00 / 0:00';$('seek').value=0;}
-
-async function savePreferences(){
- if(!preferencesReady)return;
- const preferences={
-  speed:$('speed').value,volume:$('volume').value,preservePitch:$('preservePitch').checked,
-  seekStep:$('seekStep').value,repeat:queue.repeat,shuffle:queue.shuffle,fit:$('fit').value,
-  activeTab:$('tabs').querySelector('button.on')?.dataset.tab||'queuePanel',
-  panelCollapsed:$('app').classList.contains('nos'),queueSort:$('queueSort').value,queueSortDirection:$('queueSortDirection').value,
-  immersiveTimeout:$('immersiveTimeout').value
- };
- await storage.set(PREF_KEY,preferences);
-}
-function schedulePreferenceSave(){if(!preferencesReady)return;clearTimeout(preferenceSaveTimer);preferenceSaveTimer=setTimeout(savePreferences,180)}
-async function restorePreferences(){
- const p=await storage.get(PREF_KEY);if(!p)return;
- try{
-  if(!p||typeof p!=='object')return;
-  if(Number.isFinite(Number(p.speed))){$('speed').value=clamp(Number(p.speed),.1,2);$('speed').dispatchEvent(new Event('input'))}
-  if(Number.isFinite(Number(p.volume)))setVolume(clamp(Number(p.volume),0,2));
-  if(typeof p.preservePitch==='boolean'){$('preservePitch').checked=p.preservePitch;$('preservePitchMini').checked=p.preservePitch;applyPlaySettings()}
-  if(Number.isFinite(Number(p.seekStep))){$('seekStep').value=clamp(Number(p.seekStep),1,60);$('seekStep').dispatchEvent(new Event('input'))}
-  if(['off','all','one'].includes(p.repeat))queue.setRepeat(p.repeat);
-  if(typeof p.shuffle==='boolean')setShuffle(p.shuffle);
-  if(['contain','cover','fill'].includes(p.fit)){$('fit').value=p.fit;$('fit').dispatchEvent(new Event('change'))}
-  if(['length','size','title','custom'].includes(p.queueSort))$('queueSort').value=p.queueSort;
-  else if(p.queueSort==='queue')$('queueSort').value='custom';
-  else if(p.queueSort==='duration')$('queueSort').value='length';
-  else if(p.queueSort==='asc'||p.queueSort==='desc'){$('queueSort').value='title';$('queueSortDirection').value=p.queueSort}
-  if(['asc','desc'].includes(p.queueSortDirection))$('queueSortDirection').value=p.queueSortDirection;
-  if(Number.isFinite(Number(p.immersiveTimeout))){$('immersiveTimeout').value=clamp(Number(p.immersiveTimeout),1,10);$('immersiveTimeoutOut').textContent=Number($('immersiveTimeout').value).toFixed(1)+' sec'}
-  if(typeof p.panelCollapsed==='boolean'){const collapsed=p.panelCollapsed;$('app').classList.toggle('nos',collapsed);$('sideBtn').setAttribute('aria-expanded',String(!collapsed))}
-  const tab=$('tabs').querySelector(`[data-tab="${p.activeTab||'queuePanel'}"]`);
-  if(tab)tab.click();
-  updateModeButtons();
-  renderQueue();
- }catch(e){console.warn('Could not restore KobolPlayer preferences:',e)}
-}
 
 function beginMediaImport(){mediaImportInProgress=true;$('dropZone').setAttribute('aria-busy','true');$('openBtn').disabled=true;$('openMini').disabled=true}
 function endMediaImport(){mediaImportInProgress=false;$('dropZone').removeAttribute('aria-busy');$('openBtn').disabled=false;$('openMini').disabled=false}
@@ -1567,8 +1400,8 @@ function updateModeButtons(){
 function loadTrack(id,autoplay=true){const item=queue.get(id);if(!item)return;if(!item.url){say(`${item.name} has no media file available in this session.`);return}if(!queue.select(id))return;scheduleMetadata(item,true);video.pause();video.removeAttribute('src');video.load();video.loop=queue.repeat==='one'||$('loopOne').checked;video.preload='metadata';mediaInitStart=performance.now();video.src=item.url;video.load();applyPlaySettings();renderCurrent();renderQueue();animateMediaSwitch();$('time').textContent='0:00 / 0:00';$('seek').value=0;if(item.kind==='video'){$('view').hidden=false;$('audioStage').style.display='none'}else{$('view').hidden=true;$('audioStage').style.display='grid'}resetVisualForTrack();if(autoplay){ensureAudioEngine();if(audioCtx?.state==='suspended')audioCtx.resume().catch(()=>{});video.play().then(syncTransport).catch(e=>{syncTransport();say('Playback could not start: '+e.message)})}else syncTransport()}
 function nextTrack(manual=true){const n=queue.next(manual);if(n){loadTrack(n.id,true);return}video.pause();try{video.currentTime=0}catch(e){}syncTransport()}
 function previousTrack(){if(!queue.current)return;if(video.currentTime>3){video.currentTime=0;return}const p=queue.previous();if(p)loadTrack(p.id,true)}
-function setShuffle(on){queue.setShuffle(on);updateModeButtons();schedulePreferenceSave()}
-function cycleRepeat(){queue.setRepeat(queue.repeat==='off'?'all':queue.repeat==='all'?'one':'off');updateModeButtons();schedulePreferenceSave()}
+function setShuffle(on){queue.setShuffle(on);updateModeButtons();}
+function cycleRepeat(){queue.setRepeat(queue.repeat==='off'?'all':queue.repeat==='all'?'one':'off');updateModeButtons();}
 
 async function addFiles(fileList){
  if(mediaImportInProgress)return;
@@ -2672,7 +2505,7 @@ function drawLoop(now){
 }
 
 /* --------------------------- Remaining control wiring and startup --------------------------- */
-$('tabs').addEventListener('click',e=>{const button=e.target.closest('[data-tab]');if(!button)return;for(const b of $('tabs').querySelectorAll('button')){const selected=b===button;b.classList.toggle('on',selected);b.setAttribute('aria-selected',String(selected))}for(const panel of document.querySelectorAll('.tabPanel'))panel.classList.toggle('active',panel.id===button.dataset.tab);schedulePreferenceSave()});
+$('tabs').addEventListener('click',e=>{const button=e.target.closest('[data-tab]');if(!button)return;for(const b of $('tabs').querySelectorAll('button')){const selected=b===button;b.classList.toggle('on',selected);b.setAttribute('aria-selected',String(selected))}for(const panel of document.querySelectorAll('.tabPanel'))panel.classList.toggle('active',panel.id===button.dataset.tab);});
 $('tabs').addEventListener('keydown',e=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;const buttons=[...$('tabs').querySelectorAll('[data-tab]')],i=buttons.indexOf(document.activeElement);if(i<0)return;e.preventDefault();let next=i;if(e.key==='ArrowLeft')next=(i-1+buttons.length)%buttons.length;if(e.key==='ArrowRight')next=(i+1)%buttons.length;if(e.key==='Home')next=0;if(e.key==='End')next=buttons.length-1;buttons[next].focus();buttons[next].click()});
 $('sideBtn').onclick=()=>{
  if(immersiveFullscreen||videoFullscreen){
@@ -2681,14 +2514,14 @@ $('sideBtn').onclick=()=>{
  }
  const collapsed=$('app').classList.toggle('nos');
  $('sideBtn').setAttribute('aria-expanded',String(!collapsed));
- schedulePreferenceSave();setTimeout(()=>{if(!document.fullscreenElement)applyCanvasGeometry()},100);
+ setTimeout(()=>{if(!document.fullscreenElement)applyCanvasGeometry()},100);
 };
 $('openMini').onclick=openFiles;
-$('queueSort').addEventListener('change',()=>{queueSortState.keyRevision++;renderQueue();schedulePreferenceSave()});
-$('queueSortDirection').addEventListener('change',()=>{queueSortState.keyRevision++;renderQueue();schedulePreferenceSave()});
-const preferenceControls=new Set(['speed','speedMini','volume','volMini','preservePitch','preservePitchMini','seekStep','immersiveTimeout','fit','fitMini','loopOne']);
-document.addEventListener('input',e=>{if(e.target.id==='immersiveTimeout')$('immersiveTimeoutOut').textContent=Number(e.target.value).toFixed(1)+' sec';if(preferenceControls.has(e.target.id))schedulePreferenceSave()});
-document.addEventListener('change',e=>{if(preferenceControls.has(e.target.id))schedulePreferenceSave()});
+$('queueSort').addEventListener('change',()=>{queueSortState.keyRevision++;renderQueue();});
+$('queueSortDirection').addEventListener('change',()=>{queueSortState.keyRevision++;renderQueue();});
+document.addEventListener('input',e=>{
+ if(e.target.id==='immersiveTimeout')$('immersiveTimeoutOut').textContent=Number(e.target.value).toFixed(1)+' sec';
+});
 function refreshTime(){
  const duration=video.duration||0,current=video.currentTime||0;
  $('currentTime').textContent=fmt(current);
@@ -2818,11 +2651,13 @@ $('acknowledgmentCheckbox').addEventListener('change',event=>{
 $('continueButton').addEventListener('click',()=>{
  if(!entranceActive||entranceTransitionStarted||!$('acknowledgmentCheckbox').checked)return;
  entranceTransitionStarted=true;
+ if(document.documentElement.requestFullscreen){
+  document.documentElement.requestFullscreen().catch(error=>console.info('Automatic fullscreen was not granted by the browser:',error));
+ }
  transitionEntrance(finishEntrance,true);
 });
 if('mediaSession'in navigator){try{navigator.mediaSession.setActionHandler('play',()=>{if(video.paused){ensureAudioEngine();audioCtx?.resume();video.play().catch(()=>{})}});navigator.mediaSession.setActionHandler('pause',()=>video.pause());navigator.mediaSession.setActionHandler('previoustrack',previousTrack);navigator.mediaSession.setActionHandler('nexttrack',()=>nextTrack(true));navigator.mediaSession.setActionHandler('seekbackward',d=>seekBy(-(d.seekOffset||10)));navigator.mediaSession.setActionHandler('seekforward',d=>seekBy(d.seekOffset||10));navigator.mediaSession.setActionHandler('seekto',d=>{if(Number.isFinite(d.seekTime))seekTo(d.seekTime,true)})}catch(e){}}
 document.addEventListener('keydown',e=>{
- if(e.key==='F11'){e.preventDefault();e.stopImmediatePropagation();return}
  if(entranceActive)return;
  const key=e.key.toLowerCase();
  if(e.ctrlKey&&e.shiftKey&&key==='d'){e.preventDefault();toggleDiagnostics();return}
@@ -2851,7 +2686,6 @@ document.addEventListener('keydown',e=>{
  else if(/^[1-6]$/.test(key)){const tabs=[...$('tabs').querySelectorAll('[data-tab]')];tabs[Number(key)-1]?.click()}
 });
 window.addEventListener('beforeunload',()=>{
- void savePreferences();
  try{
   video.pause();video.removeAttribute('src');video.load();
   for(const layer of [...playbackLayers])removeLayer(layer);
@@ -2869,7 +2703,7 @@ window.addEventListener('beforeunload',()=>{
 video.addEventListener('loadedmetadata',refreshTime);video.addEventListener('durationchange',refreshTime);video.addEventListener('timeupdate',refreshTime);
 $('fit').value='fill';$('fitMini').value='fill';$('fit').dispatchEvent(new Event('change'));
 renderQueue();drawVisualFx();drawAudioFx();initDisplayValues();
-restorePreferences();preferencesReady=true;
+
 applyCanvasGeometry();scheduleDrawLoop();
 </script>
 </body>
