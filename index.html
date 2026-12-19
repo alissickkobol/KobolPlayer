@@ -633,9 +633,12 @@ async function parseMediaMetadata(file){
 let metadataQueue=[],metadataQueued=new Set(),metadataDrainScheduled=false;
 function applyMetadata(item,meta){
  if(!queue.has(item.id))return;
+ const previousTitle=item.meta?.title||plainTitle(item.name);
  const picture=meta?.picture;
  const merged=mergeMeta(meta,item.meta);
  item.meta=picture?{...merged,picture:{mime:picture.mime||'image/jpeg'}}:merged;item.metaLoaded=true;
+ const nextTitle=item.meta?.title||plainTitle(item.name);
+ if(previousTitle!==nextTitle&&$('queueSort')?.value==='title'&&typeof queueSortState!=='undefined')queueSortState.keyRevision++;
  if(meta?.picture?.bytes?.length){
   const url=URL.createObjectURL(new Blob([meta.picture.bytes],{type:meta.picture.mime||'image/jpeg'}));
   currentObjectUrls.add(url);item.artUrl=url;
@@ -983,12 +986,19 @@ class MediaQueue {
   this.indexById = new Map();
   this.byPath = new Map();
   this.byCacheKey = new Map();
+  // `items` is the active queue order used by playback and playlist export.
+  // Keep the user's manual order separately so automatic sorts are reversible.
+  this.customOrder = [];
+  this.customIndexById = new Map();
   this.currentId = null;
   this.shuffle = false;
   this.repeat = 'off';
   this.bag = [];
   this.bagSet = new Set();
   this.history = [];
+  // Track playback independently from the sorted playlist position.
+  this.playedIds = new Set();
+  this.pendingHistoryNavigation = false;
   this.revision = 0;
  }
  get currentIndex() { return this.indexById.get(this.currentId) ?? -1 }
@@ -998,6 +1008,12 @@ class MediaQueue {
  indexOf(id) { return this.indexById.get(id) ?? -1 }
  hasPath(path) { return !!path && this.byPath.has(path) }
  hasCacheKey(key) { return !!key && this.byCacheKey.has(key) }
+ reindexItems(start = 0) {
+  for (let i = start; i < this.items.length; i++) this.indexById.set(this.items[i].id, i);
+ }
+ reindexCustomOrder(start = 0) {
+  for (let i = start; i < this.customOrder.length; i++) this.customIndexById.set(this.customOrder[i], i);
+ }
  add(item) {
   if (this.byId.has(item.id) ||
       (item.path && this.byPath.has(item.path)) ||
@@ -1006,6 +1022,8 @@ class MediaQueue {
   this.items.push(item);
   this.byId.set(item.id, item);
   this.indexById.set(item.id, index);
+  this.customIndexById.set(item.id, this.customOrder.length);
+  this.customOrder.push(item.id);
   if (item.path) this.byPath.set(item.path, item);
   if (item.cacheKey) this.byCacheKey.set(item.cacheKey, item);
   if (this.shuffle && item.id !== this.currentId) {
@@ -1015,21 +1033,40 @@ class MediaQueue {
   this.revision++;
   return true;
  }
- sort(compare) {
-  this.items.sort(compare);
-  let changed = false;
-  for (let i = 0; i < this.items.length; i++) {
-   if (this.indexById.get(this.items[i].id) !== i) changed = true;
-   this.indexById.set(this.items[i].id, i);
+ sort(compare = null) {
+  // Sort the entire canonical queue. Playback progression is tracked by IDs,
+  // not by the current row index, so previously played rows may move visually
+  // without ever being replayed by Next.
+  const customRank = id => this.customIndexById.get(id) ?? Number.MAX_SAFE_INTEGER;
+  const sorted = this.items.slice().sort((a, b) => {
+   const result = compare ? compare(a, b) : 0;
+   return result || customRank(a.id) - customRank(b.id);
+  });
+  let changed = sorted.length !== this.items.length;
+  if (!changed) {
+   for (let i = 0; i < sorted.length; i++) {
+    if (sorted[i] !== this.items[i]) { changed = true; break; }
+   }
   }
-  if (changed) this.revision++;
+  if (changed) {
+   this.items.splice(0, this.items.length, ...sorted);
+   this.reindexItems();
+   this.revision++;
+  }
  }
  select(id) {
   if (!this.byId.has(id)) return false;
+  if (this.currentId && this.currentId !== id) {
+   this.playedIds.add(this.currentId);
+   if (!this.pendingHistoryNavigation) this.history.push(this.currentId);
+  }
+  this.pendingHistoryNavigation = false;
   this.currentId = id;
+  this.playedIds.add(id);
   this.bagSet.delete(id);
   return true;
  }
+
  move(id, to) {
   const index = this.indexById.get(id);
   if (index === undefined) return false;
@@ -1037,9 +1074,15 @@ class MediaQueue {
   if (index === destination) return true;
   const [item] = this.items.splice(index, 1);
   this.items.splice(destination, 0, item);
-  const start = Math.min(index, destination);
-  const end = Math.max(index, destination);
-  for (let i = start; i <= end; i++) this.indexById.set(this.items[i].id, i);
+  this.reindexItems(Math.min(index, destination));
+
+  // Drag/reorder is only enabled in Custom Order mode, where both orders align.
+  const customIndex = this.customIndexById.get(id);
+  if (customIndex !== undefined) {
+   const [customId] = this.customOrder.splice(customIndex, 1);
+   this.customOrder.splice(destination, 0, customId);
+   this.reindexCustomOrder(Math.min(customIndex, destination));
+  }
   this.revision++;
   return true;
  }
@@ -1051,12 +1094,19 @@ class MediaQueue {
   this.indexById.delete(id);
   if (removed.path) this.byPath.delete(removed.path);
   if (removed.cacheKey) this.byCacheKey.delete(removed.cacheKey);
-  for (let i = index; i < this.items.length; i++) this.indexById.set(this.items[i].id, i);
+  this.reindexItems(index);
+  const customIndex = this.customIndexById.get(id);
+  if (customIndex !== undefined) {
+   this.customOrder.splice(customIndex, 1);
+   this.customIndexById.delete(id);
+   this.reindexCustomOrder(customIndex);
+  }
   const wasCurrent = removed.id === this.currentId;
   const nextTrack = wasCurrent ? (this.items[index] || this.items[index - 1] || null) : null;
   if (wasCurrent) this.currentId = nextTrack?.id || null;
   this.bagSet.delete(id);
   this.history = this.history.filter(itemId => itemId !== id);
+  this.playedIds.delete(id);
   this.revision++;
   return { removed, wasCurrent, nextTrack };
  }
@@ -1066,10 +1116,14 @@ class MediaQueue {
   this.indexById.clear();
   this.byPath.clear();
   this.byCacheKey.clear();
+  this.customOrder = [];
+  this.customIndexById.clear();
   this.currentId = null;
   this.bag = [];
   this.bagSet.clear();
   this.history = [];
+  this.playedIds.clear();
+  this.pendingHistoryNavigation = false;
   if (removed.length) this.revision++;
   return removed;
  }
@@ -1107,11 +1161,15 @@ class MediaQueue {
     if (!this.bagSet.delete(id)) continue;
     next = this.byId.get(id) || null;
    }
-   if (next) this.history.push(current.id);
   } else {
-   const index = this.currentIndex;
-   if (index >= 0 && index + 1 < this.items.length) next = this.items[index + 1];
-   else if (this.repeat === 'all') next = this.items[0];
+   // Find the first unplayed item in the current sorted order. This remains
+   // correct even when sorting moves the current track or completed tracks.
+   next = this.items.find(item => item.id !== this.currentId && !this.playedIds.has(item.id)) || null;
+   if (!next && this.repeat === 'all') {
+    this.playedIds.clear();
+    this.playedIds.add(this.currentId);
+    next = this.items.find(item => item.id !== this.currentId) || null;
+   }
   }
   return next;
  }
@@ -1125,13 +1183,19 @@ class MediaQueue {
     this.bagSet.delete(id);
     this.bagSet.add(this.currentId);
     this.bag.push(this.currentId);
+    this.pendingHistoryNavigation = true;
     return item;
    }
    return this.current;
   }
-  const index = this.currentIndex;
-  if (index > 0) return this.items[index - 1];
-  return this.repeat === 'all' ? this.items[this.items.length - 1] : this.current;
+  while (this.history.length) {
+   const id = this.history.pop();
+   const item = this.byId.get(id);
+   if (!item) continue;
+   this.pendingHistoryNavigation = true;
+   return item;
+  }
+  return this.current;
  }
 }
 const queue=new MediaQueue();
@@ -1291,6 +1355,54 @@ function openFiles(){
 let queueVirtualItems=[],queueRowCache=new Map(),queueRowParts=new WeakMap(),queueVisibleIds=new Set(),queueVirtualRaf=0,queueDelegationReady=false,queueResizeObserver=null;
 const QUEUE_ROW_CACHE_LIMIT=32;
 const queueVirtualState={root:null,spacer:null,window:null,rowHeight:58,overscan:4,signature:'',reorderMode:false};
+// Sorting is an order mutation, not a side effect of rendering. Re-apply it only
+// when the selected sort changes or the queue's membership/manual order changes.
+// Track metadata and duration are populated asynchronously and must not reshuffle
+// the active playback sequence while a track is playing.
+const queueSortState={signature:'',revision:-1,keyRevision:0,appliedKeyRevision:-1};
+function updateTrackDuration(item,value){
+ const duration=Number(value);
+ if(!item||!Number.isFinite(duration)||duration<=0)return false;
+ if(Math.abs((Number(item.duration)||0)-duration)<0.05)return false;
+ item.duration=duration;
+ if($('queueSort')?.value==='length')queueSortState.keyRevision++;
+ return true;
+}
+let durationProbeQueue=[],durationProbeScheduled=false,durationProbeActive=false;
+function scheduleDurationProbe(item){
+ if(!item?.url||!queue.has(item.id)||(Number(item.duration)>0)||item.durationProbeState)return;
+ item.durationProbeState='queued';durationProbeQueue.push(item);scheduleDurationProbeDrain();
+}
+function scheduleDurationProbeDrain(){
+ if(durationProbeActive||durationProbeScheduled)return;
+ durationProbeScheduled=true;
+ const run=()=>{
+  durationProbeScheduled=false;if(durationProbeActive)return;
+  let item=null;
+  while(durationProbeQueue.length&&!item){const candidate=durationProbeQueue.shift();if(queue.get(candidate.id)===candidate&&candidate.url&&!(Number(candidate.duration)>0))item=candidate}
+  if(!item)return;
+  item.durationProbeState='probing';durationProbeActive=true;
+  const probe=document.createElement(item.kind==='video'?'video':'audio');
+  probe.preload='metadata';probe.muted=true;probe.playsInline=true;
+  let finished=false,timer=0;
+  const finish=value=>{
+   if(finished)return;finished=true;clearTimeout(timer);
+   probe.onloadedmetadata=probe.ondurationchange=probe.onerror=null;
+   probe.pause();probe.removeAttribute('src');probe.load();
+   if(queue.get(item.id)===item){
+    const changed=updateTrackDuration(item,value);
+    item.durationProbeState=value>0?'ready':'failed';
+    if(changed&&$('queueSort')?.value==='length')renderQueue();
+   }
+   durationProbeActive=false;scheduleDurationProbeDrain();
+  };
+  const readDuration=()=>{const value=probe.duration;if(Number.isFinite(value)&&value>0)finish(value)};
+  probe.onloadedmetadata=readDuration;probe.ondurationchange=readDuration;probe.onerror=()=>finish(0);
+  timer=setTimeout(()=>finish(0),12000);
+  try{probe.src=item.url;probe.load()}catch(error){finish(0)}
+ };
+ if(window.requestIdleCallback)window.requestIdleCallback(run,{timeout:1200});else setTimeout(run,50);
+}
 function createQueueRow(){
  const row=document.createElement('div'),index=document.createElement('span'),thumb=document.createElement('span'),image=document.createElement('img'),placeholder=document.createElement('span'),copy=document.createElement('span'),name=document.createElement('span'),subtitle=document.createElement('span'),actions=document.createElement('span');
  row.className='track-row';
@@ -1370,15 +1482,36 @@ function setupQueueDelegation(){
 function renderQueue(){
  const renderStarted=performance.now();
  const root=$('playlist'),sort=$('queueSort').value,direction=$('queueSortDirection').value,signature=sort+'\0'+direction;
- const numericDirection=direction==='desc'?-1:1,titleDirection=direction==='desc'?-1:1;
+ const numericDirection=direction==='desc'?-1:1;
  const titleCollator=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
- if(sort==='length')queue.sort((a,b)=>numericDirection*((a.duration||0)-(b.duration||0)));
- if(sort==='size')queue.sort((a,b)=>numericDirection*((a.size||a.file?.size||0)-(b.size||b.file?.size||0)));
- if(sort==='title')queue.sort((a,b)=>titleDirection*titleCollator.compare(a.meta?.title||plainTitle(a.name),b.meta?.title||plainTitle(b.name)));
+ let compare=null;
+ if(sort==='length')compare=(a,b)=>{
+  const da=Number.isFinite(a.duration)&&a.duration>0?a.duration:null;
+  const db=Number.isFinite(b.duration)&&b.duration>0?b.duration:null;
+  if(da===null)return db===null?0:1;
+  if(db===null)return -1;
+  return numericDirection*(da-db);
+ };
+ else if(sort==='size')compare=(a,b)=>numericDirection*((a.size??a.file?.size??0)-(b.size??b.file?.size??0));
+ else if(sort==='title')compare=(a,b)=>numericDirection*titleCollator.compare(a.meta?.title||plainTitle(a.name),b.meta?.title||plainTitle(b.name));
+ // items is the canonical queue used by rendering, Next/Previous and export.
+ // Sort the complete canonical queue whenever the selected sort, queue structure,
+ // or an item's actual sort key changes. Playback history is tracked separately.
+ if(queueSortState.signature!==signature||queueSortState.revision!==queue.revision||queueSortState.appliedKeyRevision!==queueSortState.keyRevision){
+  queue.sort(compare);
+  queueSortState.signature=signature;
+  queueSortState.revision=queue.revision;
+  queueSortState.appliedKeyRevision=queueSortState.keyRevision;
+ }
+ // Populate sort keys in the background. Duration probes are sequential and
+ // only request media metadata; they do not start playback or decode frames.
+ if(sort==='title')for(const item of queue.items)scheduleMetadata(item);
+ if(sort==='length')for(const item of queue.items)scheduleDurationProbe(item);
  const visible=queue.items,reorderMode=sort==='custom';
  $('queueSortDirection').disabled=reorderMode;
  $('queueSortDirection').title=reorderMode?'Direction does not apply to this order':'Sort direction';
- $('queueSortHint').textContent=reorderMode?'Drag rows to establish your custom order.':'Select a sort method; the current item stays selected.';
+ $('queueSortHint').textContent=reorderMode?'Drag rows to establish your custom order.':'Playback follows this sorted order.';
+ if(queue.shuffle)$('queueSortHint').textContent+=' Shuffle is on, so playback is randomized.';
  const oldScroll=root.scrollTop,reset=queueVirtualState.signature!==signature;
  queueVirtualItems=visible;queueVirtualState.signature=signature;queueVirtualState.reorderMode=reorderMode;
  const spacer=document.createElement('div'),windowRoot=document.createElement('div');spacer.className='queue-spacer';spacer.style.height=(visible.length*queueVirtualState.rowHeight)+'px';windowRoot.className='queue-window';
@@ -1565,9 +1698,9 @@ video.addEventListener('play',syncTransport);
 video.addEventListener('pause',syncTransport);
 video.addEventListener('timeupdate',()=>{
  refreshTime();
- if(queue.current)queue.current.duration=video.duration||0;
+ const item=queue.current;if(item&&updateTrackDuration(item,video.duration||0))renderQueue();
 });
-video.addEventListener('loadedmetadata',()=>{playbackRecoveryAttempted=false;if(mediaInitStart){engineDiagnostics.mediaInitMs=performance.now()-mediaInitStart;mediaInitStart=0}recordMemorySnapshot('switch');applyPlaySettings();const item=queue.current;if(item){item.duration=video.duration||0;item.width=video.videoWidth;item.height=video.videoHeight;if(item.kind==='video'&&video.videoWidth===0){say('This file has no decodable video stream; audio playback will continue if an audio track is present.')}renderCurrent();renderQueue()}$('duration').textContent=fmt(video.duration);$('time').textContent='0:00 / '+fmt(video.duration);applyCanvasGeometry();markVideoDirty()});
+video.addEventListener('loadedmetadata',()=>{playbackRecoveryAttempted=false;if(mediaInitStart){engineDiagnostics.mediaInitMs=performance.now()-mediaInitStart;mediaInitStart=0}recordMemorySnapshot('switch');applyPlaySettings();const item=queue.current;if(item){updateTrackDuration(item,video.duration||0);item.width=video.videoWidth;item.height=video.videoHeight;if(item.kind==='video'&&video.videoWidth===0){say('This file has no decodable video stream; audio playback will continue if an audio track is present.')}renderCurrent();renderQueue()}$('duration').textContent=fmt(video.duration);$('time').textContent='0:00 / '+fmt(video.duration);applyCanvasGeometry();markVideoDirty()});
 video.addEventListener('loadeddata',markVideoDirty);video.addEventListener('seeked',markVideoDirty);video.addEventListener('ended',()=>{if(queue.repeat==='one'||$('loopOne').checked){try{video.currentTime=0;video.play()}catch(e){}}else nextTrack(false)});
 video.addEventListener('waiting',()=>{clearTimeout(playbackRecoveryTimer);if(video.paused)return;playbackRecoveryTimer=setTimeout(()=>{if(video.readyState<3&&!video.paused)recoverPlayback()},5000)});
 video.addEventListener('playing',()=>{recordMemorySnapshot('playback');clearTimeout(playbackRecoveryTimer)});
@@ -2551,8 +2684,8 @@ $('sideBtn').onclick=()=>{
  schedulePreferenceSave();setTimeout(()=>{if(!document.fullscreenElement)applyCanvasGeometry()},100);
 };
 $('openMini').onclick=openFiles;
-$('queueSort').addEventListener('change',()=>{renderQueue();schedulePreferenceSave()});
-$('queueSortDirection').addEventListener('change',()=>{renderQueue();schedulePreferenceSave()});
+$('queueSort').addEventListener('change',()=>{queueSortState.keyRevision++;renderQueue();schedulePreferenceSave()});
+$('queueSortDirection').addEventListener('change',()=>{queueSortState.keyRevision++;renderQueue();schedulePreferenceSave()});
 const preferenceControls=new Set(['speed','speedMini','volume','volMini','preservePitch','preservePitchMini','seekStep','immersiveTimeout','fit','fitMini','loopOne']);
 document.addEventListener('input',e=>{if(e.target.id==='immersiveTimeout')$('immersiveTimeoutOut').textContent=Number(e.target.value).toFixed(1)+' sec';if(preferenceControls.has(e.target.id))schedulePreferenceSave()});
 document.addEventListener('change',e=>{if(preferenceControls.has(e.target.id))schedulePreferenceSave()});
