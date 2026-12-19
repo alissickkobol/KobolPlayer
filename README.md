@@ -1,20 +1,22 @@
 <div align="center">
 <div align="center">
 
-<h1>KobolPlayer is a browser-based audio and video player built primarily for personal use.</h1>
+<h1>KobolPlayer is a browser-based audio and video player.</h1>
 
-<h2>It started as a small project and somehow accumulated a LOT of features, effects, controls, and other things that probably didn't need to exist.</h2>
+<h2>Originally, I just wanted a video player for my own personal videos—something I could open in my browser that i could just mess around with privately. It started as a small project and somehow accumulated a LOT of features, effects, controls, and other things that probably didn't need to exist. 
+  
+  =-=
+  
+  VLC was my go-to until I started wanting more customization and a more personalized UI. Windows Media Player felt stale and boring. Eventually, I started messing around with code I found online, attempting to write some of my own with AI assistance to make sure nothing exploded. </h2>
 
 <h3>If something breaks, there's a decent chance I caused it. I never really intended to ever release this, it was something that was a private guilty project</h3>
 
 Have fun :3 
 
 </div>
-Originally, I just wanted a video player for my own personal videos—something I could open in my browser that i could just mess around with privately.
 
-VLC was my go-to until I started wanting more customization and a more personalized UI. Windows Media Player felt stale and boring.
 
-Eventually, I started messing around with code I found online, attempting to write some of my own with AI assistance to make sure nothing exploded.
+.
 
 This is the result: a very self-indulgent media player that's still a work in progress.
 
